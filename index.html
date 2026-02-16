@@ -1,0 +1,671 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Camera, 
+  FileText, 
+  Image as ImageIcon, 
+  Plus, 
+  Trash2, 
+  Download, 
+  ChevronRight, 
+  Save, 
+  X,
+  RefreshCw,
+  Edit2,
+  CheckCircle2,
+  AlertTriangle,
+  Clock,
+  Layout,
+  User,
+  MapPin,
+  Calendar,
+  Link as LinkIcon
+} from 'lucide-react';
+
+// 外部ライブラリをロードするためのユーティリティ
+const loadScript = (src) => {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+};
+
+// 初期データ構造 (所属部署と資格欄を削除)
+const INITIAL_REPORT = {
+  id: Date.now().toString(),
+  customerNo: '',
+  customerName: '',
+  siteAddress: '',
+  inspectionPeriod: '6ヶ月点検',
+  inspectionDate: new Date().toISOString().split('T')[0],
+  inspectorName: '',
+  staff: '',
+  witnessName: '',
+  witnessContact: '',
+  inspectionType: '定期点検',
+  previousDate: '',
+  previousNotes: '',
+  correctionItems: [],
+  photos: [],
+  status: 'draft'
+};
+
+const URGENCY_OPTIONS = ['即時対応', '1週間以内', '1ヶ月以内', '経過観察', '次回点検時'];
+const CONTRACTOR_TYPES = ['大工', 'クロス', '電気', '設備', '左官', '塗装', '防水', 'その他'];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('info');
+  const [report, setReport] = useState(INITIAL_REPORT);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const [showItemModal, setShowItemModal] = useState(false);
+  const [editingItemIndex, setEditingItemIndex] = useState(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [notification, setNotification] = useState(null);
+  const [libsLoaded, setLibsLoaded] = useState(false);
+
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const previewRef = useRef(null);
+
+  const notify = (message) => {
+    setNotification(message);
+    setTimeout(() => setNotification(null), 3000);
+  };
+
+  // PDF生成ライブラリのロード
+  useEffect(() => {
+    const loadLibs = async () => {
+      try {
+        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+        setLibsLoaded(true);
+      } catch (e) {
+        console.error('Failed to load PDF libraries', e);
+      }
+    };
+    loadLibs();
+
+    const saved = localStorage.getItem('field_report_data_v3');
+    if (saved) {
+      try {
+        setReport(JSON.parse(saved));
+      } catch (e) {
+        console.error('Failed to load data', e);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('field_report_data_v3', JSON.stringify(report));
+  }, [report]);
+
+  // カメラ機能
+  const startCamera = async () => {
+    try {
+      setIsCameraOpen(true);
+      const stream = await navigator.mediaDevices.getUserMedia({ 
+        video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } 
+      });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+    } catch (err) {
+      notify('カメラの起動に失敗しました。');
+      setIsCameraOpen(false);
+    }
+  };
+
+  const stopCamera = () => {
+    if (videoRef.current && videoRef.current.srcObject) {
+      videoRef.current.srcObject.getTracks().forEach(track => track.stop());
+    }
+    setIsCameraOpen(false);
+  };
+
+  const capturePhoto = () => {
+    if (!videoRef.current || !canvasRef.current) return;
+    const context = canvasRef.current.getContext('2d');
+    canvasRef.current.width = videoRef.current.videoWidth;
+    canvasRef.current.height = videoRef.current.videoHeight;
+    context.drawImage(videoRef.current, 0, 0);
+    
+    const photoData = canvasRef.current.toDataURL('image/jpeg', 0.8);
+    const newPhoto = {
+      id: Date.now(),
+      data: photoData,
+      location: '',
+      timestamp: new Date().toLocaleString('ja-JP'),
+      comment: '',
+      linkedItemId: ''
+    };
+    
+    setReport(prev => ({
+      ...prev,
+      photos: [...prev.photos, newPhoto]
+    }));
+    
+    notify('写真を保存しました');
+    stopCamera();
+  };
+
+  // 是正項目操作
+  const handleSaveItem = (item) => {
+    if (editingItemIndex !== null) {
+      const updatedItems = [...report.correctionItems];
+      updatedItems[editingItemIndex] = item;
+      setReport({ ...report, correctionItems: updatedItems });
+      setEditingItemIndex(null);
+    } else {
+      setReport({ 
+        ...report, 
+        correctionItems: [...report.correctionItems, { ...item, id: Date.now() }] 
+      });
+    }
+    setShowItemModal(false);
+  };
+
+  const deleteItem = (index) => {
+    const itemToDelete = report.correctionItems[index];
+    const updatedItems = report.correctionItems.filter((_, i) => i !== index);
+    const updatedPhotos = report.photos.map(p => 
+      p.linkedItemId === itemToDelete.id ? { ...p, linkedItemId: '' } : p
+    );
+    setReport({ ...report, correctionItems: updatedItems, photos: updatedPhotos });
+  };
+
+  const deletePhoto = (id) => {
+    const updatedPhotos = report.photos.filter(p => p.id !== id);
+    setReport({ ...report, photos: updatedPhotos });
+  };
+
+  const updatePhotoLink = (photoId, itemId) => {
+    const updatedPhotos = report.photos.map(p => 
+      p.id === photoId ? { ...p, linkedItemId: itemId } : p
+    );
+    setReport({ ...report, photos: updatedPhotos });
+  };
+
+  const getItemDisplayNo = (itemId) => {
+    const index = report.correctionItems.findIndex(item => item.id === itemId);
+    return index !== -1 ? index + 1 : null;
+  };
+
+  // PDF出力実行
+  const generatePdf = async () => {
+    if (!libsLoaded) {
+      notify('PDFライブラリを準備中です。少々お待ちください。');
+      return;
+    }
+    setIsGeneratingPdf(true);
+    notify('PDFを生成しています...');
+
+    try {
+      const { jsPDF } = window.jspdf;
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const pages = previewRef.current.querySelectorAll('.pdf-page');
+
+      for (let i = 0; i < pages.length; i++) {
+        const canvas = await html2canvas(pages[i], { scale: 2, useCORS: true });
+        const imgData = canvas.toDataURL('image/jpeg', 0.95);
+        if (i > 0) pdf.addPage();
+        pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297);
+      }
+
+      pdf.save(`点検報告書_${report.customerName || '名称未設定'}_${report.inspectionDate}.pdf`);
+      notify('PDFをダウンロードしました');
+    } catch (e) {
+      console.error(e);
+      notify('PDFの生成中にエラーが発生しました');
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 text-gray-900 font-sans pb-24">
+      {/* Header */}
+      <header className="bg-white border-b border-gray-200 sticky top-0 z-40 px-6 py-4 flex items-center justify-between shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="bg-blue-600 p-2.5 rounded-xl text-white shadow-lg shadow-blue-100">
+            <Layout size={24} />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold leading-none tracking-tight text-gray-800">点検報告書作成</h1>
+            <p className="text-[10px] text-gray-400 font-bold mt-1 uppercase tracking-widest">Digital Field Assistant</p>
+          </div>
+        </div>
+        <div className="flex gap-3">
+          <button 
+            onClick={() => {
+              if (window.confirm('全て消去しますか？')) {
+                setReport(INITIAL_REPORT);
+                localStorage.removeItem('field_report_data_v3');
+                notify('リセットしました');
+              }
+            }}
+            className="p-3 text-gray-300 hover:text-red-500 transition-colors"
+          >
+            <RefreshCw size={22} />
+          </button>
+          <button 
+            onClick={() => notify('デバイスに保存しました')}
+            className="flex items-center gap-2 bg-blue-600 text-white px-6 py-2.5 rounded-full font-bold shadow-md active:scale-95 transition-all"
+          >
+            <Save size={20} />
+            <span>保存</span>
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto p-4 md:p-8">
+        {/* Tab Navigation */}
+        <div className="flex bg-white rounded-2xl p-1.5 mb-8 shadow-sm border border-gray-200 overflow-hidden">
+          <TabButton active={activeTab === 'info'} onClick={() => setActiveTab('info')} icon={<FileText size={20} />} label="基本情報" />
+          <TabButton active={activeTab === 'items'} onClick={() => setActiveTab('items')} icon={<AlertTriangle size={20} />} label="是正項目" />
+          <TabButton active={activeTab === 'photos'} onClick={() => setActiveTab('photos')} icon={<ImageIcon size={20} />} label="写真管理" />
+          <TabButton active={activeTab === 'preview'} onClick={() => setActiveTab('preview')} icon={<Download size={20} />} label="プレビュー" />
+        </div>
+
+        {/* Tab Content */}
+        <div className="space-y-8">
+          {activeTab === 'info' && (
+            <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+              <section className="bg-white rounded-3xl p-8 shadow-sm border border-gray-100">
+                <div className="flex items-center gap-3 mb-8">
+                  <div className="w-1.5 h-6 bg-blue-600 rounded-full"></div>
+                  <h2 className="text-xl font-bold">現場・顧客情報</h2>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                  <InputField label="顧客管理No" value={report.customerNo} onChange={v => setReport({...report, customerNo: v})} placeholder="例: 2026-001" icon={<Layout size={18}/>} />
+                  <InputField label="顧客名" value={report.customerName} onChange={v => setReport({...report, customerName: v})} placeholder="例: 鈴木 様" icon={<User size={18}/>} />
+                  <div className="md:col-span-2">
+                    <InputField label="現場住所" value={report.siteAddress} onChange={v => setReport({...report, siteAddress: v})} placeholder="現場の住所を入力" icon={<MapPin size={18}/>} />
+                  </div>
+                  <SelectField label="点検年数" options={['6ヶ月点検', '1年点検', '2年点検', '5年点検', '10年点検']} value={report.inspectionPeriod} onChange={v => setReport({...report, inspectionPeriod: v})} />
+                  <InputField label="点検日" type="date" value={report.inspectionDate} onChange={v => setReport({...report, inspectionDate: v})} icon={<Calendar size={18}/>} />
+                  <InputField label="点検者氏名" value={report.inspectorName} onChange={v => setReport({...report, inspectorName: v})} placeholder="氏名を入力" />
+                  <InputField label="立会者氏名" value={report.witnessName} onChange={v => setReport({...report, witnessName: v})} placeholder="お施主様名" />
+                  <InputField label="担当者（複数名可）" value={report.staff} onChange={v => setReport({...report, staff: v})} placeholder="同行者等" />
+                  <InputField label="立会者連絡先" value={report.witnessContact} onChange={v => setReport({...report, witnessContact: v})} placeholder="電話番号等" />
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeTab === 'items' && (
+            <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+              <div className="flex justify-between items-center px-2">
+                <h2 className="text-2xl font-black text-gray-800 tracking-tight">是正項目</h2>
+                <button 
+                  onClick={() => { setEditingItemIndex(null); setShowItemModal(true); }}
+                  className="bg-orange-500 text-white px-6 py-3 rounded-2xl font-bold flex items-center gap-2 shadow-lg shadow-orange-100 active:scale-95 transition-all"
+                >
+                  <Plus size={22} />
+                  項目追加
+                </button>
+              </div>
+
+              {report.correctionItems.length === 0 ? (
+                <div className="bg-white rounded-3xl p-20 text-center border-2 border-dashed border-gray-200">
+                  <AlertTriangle className="mx-auto text-gray-200 mb-4" size={48} />
+                  <p className="text-gray-400 font-bold">登録された是正項目はありません</p>
+                </div>
+              ) : (
+                <div className="grid gap-4">
+                  {report.correctionItems.map((item, index) => (
+                    <div key={item.id} className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100 flex items-start justify-between group">
+                      <div className="flex gap-6">
+                        <div className="bg-gray-50 text-gray-400 font-black text-xl w-14 h-14 rounded-2xl flex items-center justify-center flex-shrink-0 border border-gray-100">
+                          {String(index + 1).padStart(2, '0')}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-3 mb-2">
+                            <span className="font-black text-xl text-gray-800">{item.location}</span>
+                            <span className={`text-[10px] px-3 py-1 rounded-full font-black uppercase tracking-widest ${
+                              item.urgency === '即時対応' ? 'bg-red-50 text-red-600' : 'bg-blue-50 text-blue-600'
+                            }`}>
+                              {item.urgency}
+                            </span>
+                          </div>
+                          <p className="text-gray-600 leading-relaxed font-medium">{item.content}</p>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button onClick={() => { setEditingItemIndex(index); setShowItemModal(true); }} className="p-3 text-gray-300 hover:text-blue-600 hover:bg-blue-50 rounded-2xl transition-all">
+                          <Edit2 size={20} />
+                        </button>
+                        <button onClick={() => deleteItem(index)} className="p-3 text-gray-300 hover:text-red-600 hover:bg-red-50 rounded-2xl transition-all">
+                          <Trash2 size={20} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'photos' && (
+            <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+              <div className="flex justify-between items-center px-2">
+                <h2 className="text-2xl font-black text-gray-800 tracking-tight">点検写真</h2>
+                <button 
+                  onClick={startCamera}
+                  className="bg-indigo-600 text-white px-6 py-3 rounded-2xl font-bold flex items-center gap-2 shadow-lg shadow-indigo-100 active:scale-95 transition-all"
+                >
+                  <Camera size={22} />
+                  カメラ起動
+                </button>
+              </div>
+
+              {report.photos.length === 0 ? (
+                <div className="bg-white rounded-3xl p-20 text-center border-2 border-dashed border-gray-200">
+                  <ImageIcon className="mx-auto text-gray-200 mb-4" size={48} />
+                  <p className="text-gray-400 font-bold">写真がありません</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-6">
+                  {report.photos.map((photo) => {
+                    const displayNo = getItemDisplayNo(photo.linkedItemId);
+                    return (
+                      <div key={photo.id} className="bg-white rounded-3xl overflow-hidden shadow-sm border border-gray-100 group relative">
+                        <div className="aspect-[4/3] relative">
+                          <img src={photo.data} alt="captured" className="w-full h-full object-cover" />
+                          {displayNo && (
+                            <div className="absolute top-3 left-3 bg-indigo-600 text-white text-[10px] font-black px-3 py-1.5 rounded-xl shadow-lg flex items-center gap-1.5">
+                              <LinkIcon size={12} /> 是正 No.{displayNo}
+                            </div>
+                          )}
+                          <button onClick={() => deletePhoto(photo.id)} className="absolute top-3 right-3 bg-black/40 backdrop-blur-md text-white p-2.5 rounded-2xl hover:bg-red-500 transition-all opacity-0 group-hover:opacity-100">
+                            <X size={18} />
+                          </button>
+                        </div>
+                        <div className="p-5 space-y-4">
+                          <input 
+                            type="text"
+                            placeholder="撮影箇所"
+                            className="w-full text-sm font-bold border-none p-0 focus:ring-0 placeholder:text-gray-300 bg-transparent"
+                            value={photo.location}
+                            onChange={(e) => {
+                              const updated = report.photos.map(p => p.id === photo.id ? {...p, location: e.target.value} : p);
+                              setReport({...report, photos: updated});
+                            }}
+                          />
+                          <select 
+                            className="w-full text-xs font-bold bg-gray-50 border border-gray-100 rounded-xl px-3 py-2"
+                            value={photo.linkedItemId}
+                            onChange={(e) => updatePhotoLink(photo.id, e.target.value)}
+                          >
+                            <option value="">未紐付け</option>
+                            {report.correctionItems.map((item, idx) => (
+                              <option key={item.id} value={item.id}>No.{idx + 1} {item.location}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'preview' && (
+            <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+              <div className="bg-gray-900 rounded-3xl p-6 flex items-center justify-between text-white shadow-xl">
+                <div className="flex items-center gap-4">
+                  <div className="bg-emerald-500 p-2 rounded-xl text-white">
+                    <CheckCircle2 size={24} />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Ready</p>
+                    <p className="font-bold">PDFを出力可能です</p>
+                  </div>
+                </div>
+                <button 
+                  onClick={generatePdf}
+                  disabled={isGeneratingPdf}
+                  className={`bg-white text-gray-900 px-8 py-3 rounded-2xl font-black shadow-lg hover:shadow-white/10 active:scale-95 transition-all flex items-center gap-2 ${isGeneratingPdf ? 'opacity-50' : ''}`}
+                >
+                  {isGeneratingPdf ? <RefreshCw className="animate-spin" /> : <Download />}
+                  PDFを保存
+                </button>
+              </div>
+
+              {/* PDF Preview Area */}
+              <div ref={previewRef} className="flex flex-col gap-8 items-center bg-gray-200 p-8 rounded-3xl overflow-auto max-h-[70vh]">
+                
+                {/* PAGE 1: COVER */}
+                <div className="pdf-page bg-white w-[210mm] min-h-[297mm] p-[20mm] text-gray-800 shadow-xl flex-shrink-0">
+                  <div className="text-center mt-20 mb-24">
+                    <h1 className="text-4xl font-black tracking-[0.2em] text-gray-900 border-b-8 border-gray-900 inline-block pb-4 mb-2">建築物点検報告書</h1>
+                    <p className="text-gray-400 font-bold tracking-widest uppercase text-sm mt-4">Inspection Summary Report</p>
+                  </div>
+
+                  <div className="grid grid-cols-2 bg-gray-100 border border-gray-100 gap-px mb-12">
+                    <PreviewCell label="顧客管理No" value={report.customerNo} />
+                    <PreviewCell label="顧客名" value={report.customerName} />
+                    <PreviewCell label="現場住所" value={report.siteAddress} full />
+                    <PreviewCell label="点検年数" value={report.inspectionPeriod} />
+                    <PreviewCell label="点検日" value={report.inspectionDate} />
+                    <PreviewCell label="点検者" value={report.inspectorName} />
+                    <PreviewCell label="立会者" value={report.witnessName} />
+                  </div>
+                </div>
+
+                {/* PAGE 2: CORRECTION ITEMS */}
+                <div className="pdf-page bg-white w-[210mm] min-h-[297mm] p-[20mm] text-gray-800 shadow-xl flex-shrink-0">
+                  <h3 className="text-lg font-black border-l-8 border-blue-600 pl-4 mb-8 text-gray-900">是正・指摘事項一覧</h3>
+                  <table className="w-full text-sm border-collapse">
+                    <thead>
+                      <tr className="bg-gray-50">
+                        <th className="border border-gray-200 p-4 text-left w-14 font-black">No</th>
+                        <th className="border border-gray-200 p-4 text-left w-48 font-black">場所</th>
+                        <th className="border border-gray-200 p-4 text-left font-black">是正内容</th>
+                        <th className="border border-gray-200 p-4 text-center w-28 font-black">写真</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {report.correctionItems.length === 0 ? (
+                        <tr><td colSpan="4" className="border border-gray-200 p-12 text-center text-gray-300 italic font-medium">指摘事項はありません</td></tr>
+                      ) : (
+                        report.correctionItems.map((item, idx) => {
+                          const linkedPhotos = report.photos.filter(p => p.linkedItemId === item.id);
+                          return (
+                            <tr key={idx}>
+                              <td className="border border-gray-200 p-4 font-bold text-center text-gray-400">{idx + 1}</td>
+                              <td className="border border-gray-200 p-4 font-black text-gray-800">{item.location}</td>
+                              <td className="border border-gray-200 p-4 font-medium leading-relaxed">{item.content}</td>
+                              <td className="border border-gray-200 p-4 text-center">
+                                {linkedPhotos.length > 0 ? (
+                                  <div className="flex flex-wrap justify-center gap-1">
+                                    {linkedPhotos.map((_, pIdx) => (
+                                      <span key={pIdx} className="text-[9px] bg-indigo-50 text-indigo-600 px-2 py-1 rounded font-black border border-indigo-100">
+                                        P.{report.photos.indexOf(linkedPhotos[pIdx]) + 1}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-[9px] text-gray-200 font-bold">-</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* PAGE 3+: PHOTOS (6 per page) */}
+                {Array.from({ length: Math.ceil(report.photos.length / 6) }).map((_, pageIdx) => (
+                  <div key={pageIdx} className="pdf-page bg-white w-[210mm] min-h-[297mm] p-[20mm] text-gray-800 shadow-xl flex-shrink-0">
+                    <h3 className="text-lg font-black border-l-8 border-blue-600 pl-4 mb-8 text-gray-900">点検写真 ({pageIdx + 1})</h3>
+                    <div className="grid grid-cols-2 grid-rows-3 gap-x-8 gap-y-10">
+                      {report.photos.slice(pageIdx * 6, (pageIdx + 1) * 6).map((photo, localIdx) => {
+                        const globalIdx = pageIdx * 6 + localIdx;
+                        const linkedItemNo = getItemDisplayNo(photo.linkedItemId);
+                        return (
+                          <div key={globalIdx} className="space-y-4">
+                            <div className="aspect-[4/3] bg-gray-50 border border-gray-200 rounded-lg overflow-hidden relative shadow-sm">
+                              <img src={photo.data} className="w-full h-full object-cover" />
+                              <div className="absolute top-2 left-2 bg-gray-900/80 backdrop-blur text-white text-[9px] font-black px-2 py-1 rounded">
+                                写真 No.{globalIdx + 1}
+                              </div>
+                            </div>
+                            <div className="text-xs font-bold leading-tight">
+                              <p className="text-gray-900">
+                                【{photo.location || '箇所不明'}】
+                                {linkedItemNo && <span className="text-indigo-600 ml-2">是正 No.{linkedItemNo}</span>}
+                              </p>
+                              <p className="text-gray-400 mt-1 font-medium italic">{photo.timestamp}</p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+              </div>
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* Camera UI */}
+      {isCameraOpen && (
+        <div className="fixed inset-0 bg-black z-[100] flex flex-col items-center justify-between p-8">
+          <div className="w-full flex justify-between items-center text-white">
+            <span className="text-xs font-black tracking-widest uppercase">Live Camera</span>
+            <button onClick={stopCamera} className="bg-white/10 backdrop-blur-md p-3 rounded-2xl hover:bg-white/20">
+              <X size={28} />
+            </button>
+          </div>
+          <div className="relative w-full max-w-2xl aspect-[4/3] rounded-[40px] overflow-hidden shadow-2xl border border-white/10">
+            <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover" />
+            <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none opacity-20">
+              {[...Array(9)].map((_, i) => <div key={i} className="border border-white/50"></div>)}
+            </div>
+          </div>
+          <div className="flex items-center gap-16 pb-12">
+            <div className="w-16 h-16 rounded-2xl border-2 border-white/20 overflow-hidden bg-white/5 flex items-center justify-center">
+              {report.photos.length > 0 && <img src={report.photos[report.photos.length-1].data} className="w-full h-full object-cover" />}
+            </div>
+            <button onClick={capturePhoto} className="w-24 h-24 bg-white rounded-full flex items-center justify-center shadow-2xl p-1.5 border-8 border-white/20">
+              <div className="w-full h-full rounded-full border-4 border-gray-900 bg-white"></div>
+            </button>
+            <div className="w-16 h-16 flex flex-col items-center justify-center text-white">
+              <span className="text-2xl font-black">{report.photos.length}</span>
+            </div>
+          </div>
+          <canvas ref={canvasRef} className="hidden" />
+        </div>
+      )}
+
+      {/* Modal & Bottom Nav (略) */}
+      {showItemModal && (
+        <div className="fixed inset-0 bg-gray-900/80 backdrop-blur-md z-[100] flex items-center justify-center p-4">
+          <div className="bg-white rounded-[40px] w-full max-w-xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300">
+            <div className="px-8 py-6 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
+              <h3 className="font-black text-2xl text-gray-800">{editingItemIndex !== null ? '編集' : '追加'}</h3>
+              <button onClick={() => setShowItemModal(false)} className="p-2 text-gray-400 hover:text-gray-600">
+                <X size={24} />
+              </button>
+            </div>
+            <ItemForm initialData={editingItemIndex !== null ? report.correctionItems[editingItemIndex] : null} onSave={handleSaveItem} onCancel={() => setShowItemModal(false)} />
+          </div>
+        </div>
+      )}
+
+      {notification && (
+        <div className="fixed bottom-28 left-1/2 -translate-x-1/2 bg-gray-900 text-white px-8 py-4 rounded-3xl shadow-2xl z-50 flex items-center gap-4">
+          <CheckCircle2 size={18} className="text-emerald-400" />
+          <span className="font-bold">{notification}</span>
+        </div>
+      )}
+
+      <nav className="fixed bottom-0 inset-x-0 bg-white/90 backdrop-blur-xl border-t border-gray-200 h-24 px-6 flex items-center justify-around z-30 shadow-lg">
+        <NavButton active={activeTab === 'info'} onClick={() => setActiveTab('info')} icon={<FileText />} label="基本" />
+        <NavButton active={activeTab === 'items'} onClick={() => setActiveTab('items')} icon={<AlertTriangle />} label="是正" />
+        <div className="relative -top-8 px-4">
+          <button onClick={startCamera} className="bg-blue-600 text-white w-20 h-20 rounded-[30px] flex items-center justify-center shadow-2xl shadow-blue-500/30 active:scale-90 transition-transform ring-4 ring-white">
+            <Camera size={32} />
+          </button>
+        </div>
+        <NavButton active={activeTab === 'photos'} onClick={() => setActiveTab('photos')} icon={<ImageIcon />} label="写真" />
+        <NavButton active={activeTab === 'preview'} onClick={() => setActiveTab('preview')} icon={<Download />} label="出力" />
+      </nav>
+    </div>
+  );
+}
+
+// サブコンポーネント
+
+function TabButton({ active, onClick, icon, label }) {
+  return (
+    <button onClick={onClick} className={`flex-1 flex items-center justify-center gap-3 py-3 rounded-xl transition-all font-bold ${active ? 'bg-blue-600 text-white' : 'text-gray-400 hover:bg-gray-50'}`}>
+      {icon} <span className="hidden sm:inline text-sm">{label}</span>
+    </button>
+  );
+}
+
+function NavButton({ active, onClick, icon, label }) {
+  return (
+    <button onClick={onClick} className={`flex flex-col items-center gap-1.5 transition-all ${active ? 'text-blue-600 scale-110' : 'text-gray-300'}`}>
+      {React.cloneElement(icon, { size: 24 })}
+      <span className="text-[10px] font-black uppercase tracking-widest">{label}</span>
+    </button>
+  );
+}
+
+function PreviewCell({ label, value, full = false }) {
+  return (
+    <div className={`bg-white p-5 ${full ? 'col-span-2' : ''}`}>
+      <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">{label}</p>
+      <p className="font-bold text-gray-900 leading-tight">{value || '-'}</p>
+    </div>
+  );
+}
+
+function InputField({ label, type = 'text', value, onChange, placeholder, icon }) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 pl-1 font-black text-[11px] text-gray-400 uppercase tracking-widest">
+        {icon} {label}
+      </div>
+      <input type={type} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} className="w-full bg-gray-50 border border-gray-100 rounded-2xl px-5 py-4 focus:ring-4 focus:ring-blue-500/5 focus:border-blue-500 transition-all font-bold placeholder:text-gray-300" />
+    </div>
+  );
+}
+
+function SelectField({ label, options, value, onChange }) {
+  return (
+    <div className="space-y-2">
+      <label className="text-[11px] font-black text-gray-400 uppercase tracking-widest pl-1">{label}</label>
+      <select value={value} onChange={e => onChange(e.target.value)} className="w-full bg-gray-50 border border-gray-100 rounded-2xl px-5 py-4 appearance-none font-bold text-gray-800">
+        {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+      </select>
+    </div>
+  );
+}
+
+function ItemForm({ initialData, onSave, onCancel }) {
+  const [formData, setFormData] = useState(initialData || { location: '', content: '', urgency: '1ヶ月以内' });
+  return (
+    <div className="p-8 space-y-6">
+      <InputField label="箇所" value={formData.location} onChange={v => setFormData({...formData, location: v})} placeholder="例: リビング窓枠" icon={<MapPin size={18}/>} />
+      <div className="space-y-2">
+        <label className="text-[11px] font-black text-gray-400 uppercase tracking-widest pl-1">内容</label>
+        <textarea rows="4" value={formData.content} onChange={e => setFormData({...formData, content: e.target.value})} placeholder="状況を入力" className="w-full bg-gray-50 border border-gray-100 rounded-2xl px-5 py-4 font-bold" />
+      </div>
+      <SelectField label="緊急度" options={URGENCY_OPTIONS} value={formData.urgency} onChange={v => setFormData({...formData, urgency: v})} />
+      <div className="flex gap-4 pt-4">
+        <button onClick={onCancel} className="flex-1 py-4 text-gray-400 font-black">キャンセル</button>
+        <button onClick={() => formData.location && formData.content && onSave(formData)} className="flex-1 py-4 bg-gray-900 text-white font-black rounded-2xl shadow-xl active:scale-95 transition-all">保存</button>
+      </div>
+    </div>
+  );
+}
